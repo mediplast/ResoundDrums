@@ -1,27 +1,23 @@
-name: Resound Drum - Build Android APK
+name: Resound Drum - APK Builder (Alternative)
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
       - master
-  pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: android-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build-apk:
-    name: Build Resound Drum APK
+  android:
+    name: Compile and package Resound Drum
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout source code
+      - name: Get source code
         uses: actions/checkout@v4
 
       - name: Install Java 17
@@ -29,32 +25,82 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
-      - name: Install Gradle 8.9
+      - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Prepare Firebase configuration
+      # The Google Services Gradle plugin requires this file even for a build
+      # that only needs a test/demo Firebase configuration.
+      - name: Ensure Firebase config exists
         shell: bash
         env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          FIREBASE_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [[ -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-            echo "Using the Firebase configuration stored in GitHub Secrets."
-          else
+          mkdir -p app
+
+          if [ -n "$FIREBASE_JSON_BASE64" ]; then
+            printf '%s' "$FIREBASE_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Using Firebase config from GitHub Actions secret."
+          elif [ -f app/google-services.json ]; then
+            echo "Using app/google-services.json already present in the repository."
+          elif [ -f app/google-services.json.example ]; then
             cp app/google-services.json.example app/google-services.json
-            echo "::warning::Using the example Firebase config. The APK can build, but Firebase login and cloud features will not work until you add your real config."
+            echo "::warning::Using example Firebase config. Firebase sign-in and uploads will not connect until you configure your real Firebase project."
+          else
+            cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "123456789012",
+              "project_id": "resound-drum-demo",
+              "storage_bucket": "resound-drum-demo.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:123456789012:android:0123456789abcdef",
+                "android_client_info": {
+                  "package_name": "com.resounddrum.app"
+                }
+              },
+              "oauth_client": [],
+              "api_key": [{
+                "current_key": "REPLACE_WITH_REAL_FIREBASE_API_KEY"
+              }],
+              "services": {
+                "appinvite_service": {
+                  "other_platform_oauth_client": []
+                }
+              }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+            echo "::warning::Generated a placeholder Firebase config. The APK may compile, but Firebase features require your real config."
           fi
 
-      - name: Build debug APK
+          test -s app/google-services.json
+          echo "Firebase config file exists."
+
+      - name: Build APK
         run: gradle --no-daemon --stacktrace assembleDebug
 
-      - name: Upload APK
+      - name: Save APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ResoundDrum-debug-APK
+          name: ResoundDrum-Android-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Save build reports if build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ResoundDrum-build-reports
+          path: |
+            app/build/reports/
+            app/build/outputs/logs/
+          if-no-files-found: ignore
+          retention-days: 7
