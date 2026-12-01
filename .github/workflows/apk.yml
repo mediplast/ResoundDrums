@@ -1,106 +1,70 @@
-name: Resound Drum - APK Builder (Alternative)
+name: Build APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
-
-permissions:
-  contents: read
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
 
 jobs:
-  android:
-    name: Compile and package Resound Drum
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
 
     steps:
-      - name: Get source code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
 
-      - name: Install Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      # --- Web app wrapped with Capacitor (skipped automatically if not used) ---
+      - name: Set up Node
+        if: ${{ hashFiles('package.json') != '' }}
+        uses: actions/setup-node@v4
         with:
-          gradle-version: '8.9'
+          node-version: 20
 
-      # The Google Services Gradle plugin requires this file even for a build
-      # that only needs a test/demo Firebase configuration.
-      - name: Ensure Firebase config exists
-        shell: bash
-        env:
-          FIREBASE_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+      - name: Install dependencies
+        if: ${{ hashFiles('package.json') != '' }}
         run: |
-          mkdir -p app
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
-          if [ -n "$FIREBASE_JSON_BASE64" ]; then
-            printf '%s' "$FIREBASE_JSON_BASE64" | base64 --decode > app/google-services.json
-            echo "Using Firebase config from GitHub Actions secret."
-          elif [ -f app/google-services.json ]; then
-            echo "Using app/google-services.json already present in the repository."
-          elif [ -f app/google-services.json.example ]; then
-            cp app/google-services.json.example app/google-services.json
-            echo "::warning::Using example Firebase config. Firebase sign-in and uploads will not connect until you configure your real Firebase project."
+      - name: Build web assets
+        if: ${{ hashFiles('package.json') != '' }}
+        run: npm run build --if-present
+
+      - name: Sync Capacitor
+        if: ${{ hashFiles('capacitor.config.*') != '' }}
+        run: npx cap sync android
+
+      # --- Gradle build ---
+      - name: Find Gradle project directory
+        id: dir
+        run: |
+          if [ -d android ]; then
+            echo "path=android" >> "$GITHUB_OUTPUT"
           else
-            cat > app/google-services.json <<'JSON'
-          {
-            "project_info": {
-              "project_number": "123456789012",
-              "project_id": "resound-drum-demo",
-              "storage_bucket": "resound-drum-demo.appspot.com"
-            },
-            "client": [{
-              "client_info": {
-                "mobilesdk_app_id": "1:123456789012:android:0123456789abcdef",
-                "android_client_info": {
-                  "package_name": "com.resounddrum.app"
-                }
-              },
-              "oauth_client": [],
-              "api_key": [{
-                "current_key": "REPLACE_WITH_REAL_FIREBASE_API_KEY"
-              }],
-              "services": {
-                "appinvite_service": {
-                  "other_platform_oauth_client": []
-                }
-              }
-            }],
-            "configuration_version": "1"
-          }
-          JSON
-            echo "::warning::Generated a placeholder Firebase config. The APK may compile, but Firebase features require your real config."
+            echo "path=." >> "$GITHUB_OUTPUT"
           fi
 
-          test -s app/google-services.json
-          echo "Firebase config file exists."
+      - name: Make gradlew executable
+        working-directory: ${{ steps.dir.outputs.path }}
+        run: chmod +x ./gradlew
 
-      - name: Build APK
-        run: gradle --no-daemon --stacktrace assembleDebug
+      - name: Build debug APK
+        working-directory: ${{ steps.dir.outputs.path }}
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Save APK as workflow artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ResoundDrum-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-debug-apk
+          path: ${{ steps.dir.outputs.path }}/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Save build reports if build fails
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ResoundDrum-build-reports
-          path: |
-            app/build/reports/
-            app/build/outputs/logs/
-          if-no-files-found: ignore
-          retention-days: 7
